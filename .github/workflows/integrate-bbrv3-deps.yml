@@ -54,7 +54,7 @@ jobs:
             ':(exclude)net/ipv4/Kconfig' \
             > /tmp/bbrv3-dependencies.patch
 
-          if ! git apply --3way --index /tmp/bbrv3-dependencies.patch; then
+          git apply --3way --index --whitespace=fix /tmp/bbrv3-dependencies.patch; then
             echo "::error::Patch conflict. No commit or push performed."
             git status --short
             exit 1
