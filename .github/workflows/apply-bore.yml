@@ -1,0 +1,54 @@
+
+name: Apply BORE 5.1.0 to 5.3.0
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply-bore:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Google 5.10.276
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+
+      - name: Create BORE branch
+        run: |
+          git switch -c bore-5.3.0
+
+      - name: Apply four BORE commits
+        run: |
+          SOURCE="https://github.com/Arkael-Dev/arkael-kernel-a12-5.10.git"
+
+          COMMITS=(
+            9caf5f8d63570e77f3e3b860509a9f416b653cd8
+            b50eb29ee52cf5abbbdf81bd37331eede1927645
+            4de13e2b02422c353a821cf3f7f9d79f6c72771e
+            49c32850b16be180a461a30103de3e5dc7d2d1b1
+          )
+
+          for commit in "${COMMITS[@]}"; do
+            echo "Applying $commit"
+            git fetch --no-tags --depth=2 "$SOURCE" "$commit"
+            git cherry-pick FETCH_HEAD
+          done
+
+      - name: Verify BORE
+        run: |
+          grep -n "config SCHED_BORE" init/Kconfig
+          git log -4 --oneline
+
+      - name: Push BORE branch
+        run: |
+          git push origin HEAD:bore-5.3.0
