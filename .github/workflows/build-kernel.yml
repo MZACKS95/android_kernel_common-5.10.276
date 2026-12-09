@@ -1,0 +1,461 @@
+
+name: Build KernelSU Next + SUSFSv1 + BORE 5.3.0 + BBRv3
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      KERNEL_DIR: kernel_src
+      CLANG_DIR: clang-aosp
+      KERNEL_REPO: https://github.com/MZACKS95/android_kernel_common-5.10.276.git
+      KERNEL_BRANCH: bore-bbrv3
+      KSU_REF: dev-susfs
+      JOBS: 2
+
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex \
+            git libelf-dev libssl-dev lz4 \
+            python3 rsync unzip zip
+
+      - name: Configure swap
+        run: |
+          set -e
+          echo "===== SETUP SWAP ====="
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+
+          echo "===== MEMORY STATUS ====="
+          free -h
+          swapon --show
+
+      - name: Get patched kernel source
+        run: |
+          set -e
+
+          echo "===== GET KERNEL SOURCE ====="
+          echo "Repository: $KERNEL_REPO"
+          echo "Branch: $KERNEL_BRANCH"
+
+          git clone --depth=1 --single-branch \
+            --branch "$KERNEL_BRANCH" \
+            "$KERNEL_REPO" "$KERNEL_DIR"
+
+          echo "===== VERIFY SOURCE BRANCH ====="
+          git -C "$KERNEL_DIR" branch --show-current
+
+          echo "===== VERIFY SOURCE COMMIT ====="
+          git -C "$KERNEL_DIR" log -1 --format='%H%n%s%n%cd'
+
+          echo "===== VERIFY KERNEL VERSION ====="
+          make -s -C "$KERNEL_DIR" kernelversion
+
+          test -s "$KERNEL_DIR/arch/arm64/configs/gki_defconfig"
+
+          echo "===== VERIFY BORE SOURCE ====="
+          grep -R -n -m 3 'BORE' \
+            "$KERNEL_DIR/kernel/sched" || true
+
+          echo "===== SOURCE VERIFICATION PASSED ====="
+
+      - name: Restore Clang cache
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: clang-aosp
+          key: aosp-clang-r416183b-android12
+
+      - name: Download Clang
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+
+          mkdir -p "$CLANG_DIR"
+
+          curl -L \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12-release/clang-r416183b.tar.gz \
+            -o clang.tar.gz
+
+          tar -xzf clang.tar.gz -C "$CLANG_DIR"
+          rm clang.tar.gz
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: gki-bore-bbrv3-ksu-susfs-${{ github.run_id }}
+          restore-keys: |
+            gki-bore-bbrv3-ksu-susfs-
+
+      - name: Configure ccache
+        run: |
+          ccache -M 4G
+          ccache -z
+
+      - name: Integrate KernelSU Next
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          echo "===== INSTALL KERNELSU-NEXT ====="
+
+          curl -fsSL \
+            https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh \
+            | bash -s "$KSU_REF"
+
+          echo "===== VERIFY CHECKED OUT BRANCH ====="
+          BRANCH=$(git -C KernelSU-Next branch --show-current)
+          echo "Branch: $BRANCH"
+
+          if [ "$BRANCH" != "dev-susfs" ]; then
+            echo "ERROR: KernelSU-Next is not on dev-susfs!"
+            exit 1
+          fi
+
+          echo "===== VERIFY KSU SYMLINK ====="
+          test -L drivers/kernelsu
+          ls -ld drivers/kernelsu
+
+          echo "===== VERIFY SUSFS CONFIG ====="
+          grep -n 'config KSU_SUSFS' drivers/kernelsu/Kconfig
+
+          echo "===== VERIFY SUSFS SOURCE ====="
+          test -d drivers/kernelsu/susfs
+          ls -la drivers/kernelsu/susfs
+
+          echo "KernelSU-Next + SUSFS integration verified."
+
+      - name: Integrate SUSFS kernel-side patches
+        working-directory: kernel_src
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== FETCH SIMONPUNK SUSFS ====="
+          git clone --depth=1 --branch gki-android12-5.10 \
+            https://gitlab.com/simonpunk/susfs4ksu.git susfs-src
+
+          PATCH="$PWD/susfs-src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
+
+          test -s "$PATCH"
+          test -s susfs-src/kernel_patches/fs/susfs.c
+          test -s susfs-src/kernel_patches/include/linux/susfs.h
+
+          echo "===== COPY SUSFS SOURCE ====="
+          cp susfs-src/kernel_patches/fs/susfs.c fs/susfs.c
+          cp susfs-src/kernel_patches/include/linux/susfs.h include/linux/susfs.h
+          cp susfs-src/kernel_patches/include/linux/susfs_def.h include/linux/susfs_def.h
+
+          echo "===== RESTORE PATCH CONTEXT ====="
+          curl -fsSL \
+            https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/main/.github/scripts/susfs_restore_context.py \
+            -o /tmp/susfs_restore_context.py
+
+          python3 /tmp/susfs_restore_context.py "$PATCH" "$PWD"
+
+          echo "===== ADAPT SUSFS SOURCE ====="
+          curl -fsSL \
+            https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/main/.github/scripts/susfs_idmap_compat.py \
+            -o /tmp/susfs_idmap_compat.py
+
+          python3 /tmp/susfs_idmap_compat.py fs/susfs.c
+
+          curl -fsSL \
+            https://raw.githubusercontent.com/WildKernels/GKI_KernelSU_SUSFS/main/.github/scripts/susfs_guard_priority_helpers.py \
+            -o /tmp/susfs_guard_priority_helpers.py
+
+          python3 /tmp/susfs_guard_priority_helpers.py fs/susfs.c
+
+          echo "===== APPLY SIMONPUNK PATCH ====="
+          if ! patch --batch --forward -p1 < "$PATCH"; then
+            echo "Patch returned failure; collecting rejected hunks."
+          fi
+
+          echo "===== ADAPT VFS STATX SUSFS HOOK ====="
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("fs/stat.c")
+          s = p.read_text()
+
+          old = """retry:
+          \terror = user_path_at(dfd, filename, lookup_flags, &path);
+          \tif (error)
+          \t\tgoto out;
+
+          \terror = vfs_getattr(&path, stat, request_mask, flags);
+          \tif (error)
+          \t\tgoto out_path;
+          \tstat->mnt_id = real_mount(path.mnt)->mnt_id;
+          """
+
+          new = """retry:
+          #ifdef CONFIG_KSU_SUSFS
+          \tfname = getname_flags(filename, lookup_flags, NULL);
+
+          \tif (likely(susfs_is_current_proc_no_su()))
+          \t\tgoto orig_flow;
+
+          \tif (static_branch_likely(&ksu_su_compat_enabled)) {
+          \t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
+          \t\t\tksu_handle_stat(&dfd, &fname, &flags);
+          \t}
+
+          orig_flow:
+          \terror = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
+          \t// no putname(fname) here as filename_lookup() has it done for us already;
+          #else
+          \terror = user_path_at(dfd, filename, lookup_flags, &path);
+          #endif // CONFIG_KSU_SUSFS
+          \tif (error)
+          \t\tgoto out;
+
+          \terror = vfs_getattr(&path, stat, request_mask, flags);
+          \tif (error)
+          \t\tgoto out_path;
+          #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          \tif (stat->result_mask & (STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT)) {
+          \t\tstat->result_mask &= ~(STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT);
+          \t\tgoto bypass_orig_flow;
+          \t}
+          #endif // CONFIG_KSU_SUSFS_SUS_KSTAT
+          \tstat->mnt_id = real_mount(path.mnt)->mnt_id;
+          #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          bypass_orig_flow:
+          #endif // CONFIG_KSU_SUSFS_SUS_KSTAT
+          """
+
+          if s.count(old) != 1:
+              raise SystemExit(
+                  "ERROR: vfs_statx target block not found exactly once; "
+                  "source was not modified."
+              )
+
+          p.write_text(s.replace(old, new, 1))
+          print("vfs_statx SUSFS hook adapted successfully.")
+          PY
+
+          echo "===== REMOVE RESOLVED REJECT ====="
+          rm -f fs/stat.c.rej
+
+          echo "===== VERIFY VFS STATX HOOK ====="
+          grep -n -B 5 -A 35 'orig_flow:' fs/stat.c
+
+          echo "===== CHECK REJECTED PATCHES ====="
+          REJECTS=$(find . -type f -name '*.rej' -print)
+
+          if [ -n "$REJECTS" ]; then
+            echo "ERROR: SUSFS patch has rejected hunks:"
+            echo "$REJECTS"
+
+            while IFS= read -r file; do
+              echo "===== REJECT CONTENT: $file ====="
+              cat "$file"
+            done <<< "$REJECTS"
+
+            echo "===== FS/STAT.C CONTEXT ====="
+            sed -n '210,275p' fs/stat.c
+
+            exit 1
+          fi
+
+          echo "===== VERIFY STAT HOOK ====="
+          grep -n -B 5 -A 8 'ksu_handle_stat' fs/stat.c
+
+          echo "===== VERIFY SUSFS FILES ====="
+          test -s include/linux/susfs.h
+          test -s include/linux/susfs_def.h
+          test -s fs/susfs.c
+          grep -q 'susfs.o' fs/Makefile
+
+          echo "Kernel-side SUSFS integration checks passed."
+
+      - name: Configure kernel
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          export ARCH=arm64
+          export PATH="$GITHUB_WORKSPACE/$CLANG_DIR/bin:$PATH"
+          export LOCALVERSION=""
+
+          echo "===== LOAD GKI DEFCONFIG ====="
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            gki_defconfig
+
+          echo "===== ENABLE KSU AND SUSFS ====="
+          scripts/config --file out/.config \
+            --enable CONFIG_KSU \
+            --enable CONFIG_KSU_SUSFS
+
+          scripts/config --file out/.config \
+            --set-str CONFIG_LOCALVERSION "-android12-by-MZACKS95-KSUNext-SUSFS" \
+            --disable CONFIG_LOCALVERSION_AUTO
+
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            olddefconfig
+
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            syncconfig
+
+          echo "===== VERIFY KSU AND SUSFS ====="
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+
+          echo "===== VERIFY BBRv3 ====="
+          grep -q '^CONFIG_TCP_CONG_ADVANCED=y$' out/.config
+          grep -q '^CONFIG_TCP_CONG_BBR3=y$' out/.config
+
+          echo "===== FINAL CONFIG ====="
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_TCP_CONG_ADVANCED|CONFIG_TCP_CONG_BBR3|CONFIG_LTO_CLANG_FULL|CONFIG_LTO_CLANG_THIN|CONFIG_CFI_CLANG)=' out/.config || true
+
+          echo "===== VERIFY KERNEL NAME ====="
+          KERNEL_RELEASE=$(make -s O=out ARCH=arm64 kernelrelease)
+          echo "Kernel release: $KERNEL_RELEASE"
+
+          case "$KERNEL_RELEASE" in
+            *"-android12-by-MZACKS95-KSUNext-SUSFS")
+              echo "Kernel name verification passed."
+              ;;
+            *)
+              echo "ERROR: Kernel name mismatch!"
+              echo "Actual: $KERNEL_RELEASE"
+              exit 1
+              ;;
+          esac
+
+          echo "KernelSU, SUSFS and BBRv3 configuration verified."
+
+      - name: Preserve diagnostic config
+        if: always()
+        working-directory: kernel_src
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/diagnostics"
+
+          if [ -s out/.config ]; then
+            cp out/.config "$GITHUB_WORKSPACE/diagnostics/config"
+          fi
+
+          if [ -s out/include/config/auto.conf ]; then
+            cp out/include/config/auto.conf \
+              "$GITHUB_WORKSPACE/diagnostics/auto.conf"
+          fi
+
+          if [ -s out/include/generated/autoconf.h ]; then
+            cp out/include/generated/autoconf.h \
+              "$GITHUB_WORKSPACE/diagnostics/autoconf.h"
+          fi
+
+      - name: Build kernel
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export PATH="$GITHUB_WORKSPACE/$CLANG_DIR/bin:$PATH"
+          export CC="ccache clang"
+          export LLVM=1
+          export LLVM_IAS=1
+          export LOCALVERSION=""
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-gnu-
+
+          echo "===== PREPARE KERNEL ====="
+          make O=out ARCH=arm64 \
+            CC="$CC" \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            -j"$JOBS" prepare
+
+          echo "===== BUILD VMLINUX ====="
+          make O=out ARCH=arm64 \
+            CC="$CC" \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            -j"$JOBS" vmlinux
+
+          echo "===== BUILD IMAGE AND MODULES ====="
+          make O=out ARCH=arm64 \
+            CC="$CC" \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            -j"$JOBS" Image modules
+
+      - name: Upload diagnostic config
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KSU-SUSFS-BORE-BBRv3-Diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
+
+      - name: Verify build
+        working-directory: kernel_src
+        run: |
+          set -e
+
+          test -s out/vmlinux
+          test -s out/arch/arm64/boot/Image
+          test -s out/System.map
+          test -s out/Module.symvers
+
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_TCP_CONG_ADVANCED=y$' out/.config
+          grep -q '^CONFIG_TCP_CONG_BBR3=y$' out/.config
+
+          file out/vmlinux
+          file out/arch/arm64/boot/Image
+          ccache -s
+
+      - name: Package artifacts
+        run: |
+          set -e
+
+          mkdir -p artifacts/modules
+
+          cp kernel_src/out/vmlinux artifacts/
+          cp kernel_src/out/arch/arm64/boot/Image artifacts/
+          cp kernel_src/out/.config artifacts/
+          cp kernel_src/out/System.map artifacts/
+          cp kernel_src/out/Module.symvers artifacts/
+
+          find kernel_src/out -type f -name '*.ko' \
+            -exec cp {} artifacts/modules/ \;
+
+          cd artifacts
+          zip -r ../KernelSU-Next-SUSFS-BORE-BBRv3.zip .
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KernelSU-Next-SUSFS-BORE-BBRv3
+          path: KernelSU-Next-SUSFS-BORE-BBRv3.zip
+          if-no-files-found: error
