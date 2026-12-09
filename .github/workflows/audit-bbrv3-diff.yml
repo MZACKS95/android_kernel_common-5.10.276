@@ -1,0 +1,66 @@
+
+name: Audit BBRv3 Integration Diff
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target
+        uses: actions/checkout@v4
+        with:
+          ref: bore-bbrv3
+          path: target
+
+      - name: Clone BBRv3 source
+        run: |
+          git clone --depth=1 --branch bore-bbrv3-5.10 \
+            https://github.com/Arkael-Dev/arkael-kernel-a12-5.10.git source
+
+      - name: Generate focused diffs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit
+
+          files=(
+            include/net/tcp.h
+            include/linux/tcp.h
+            net/ipv4/tcp_input.c
+            net/ipv4/tcp_cong.c
+            net/ipv4/tcp_plb.c
+            net/ipv4/sysctl_net_ipv4.c
+            net/ipv4/tcp_ipv4.c
+            net/ipv4/Makefile
+            net/ipv4/Kconfig
+          )
+
+          for file in "${files[@]}"; do
+            name=$(echo "$file" | tr '/' '_')
+            if [[ ! -f "source/$file" ]]; then
+              echo "SOURCE_MISSING: $file"
+              continue
+            fi
+
+            if [[ ! -f "target/$file" ]]; then
+              diff -u /dev/null "source/$file" \
+                > "audit/$name.diff" || true
+            else
+              diff -u --label "target/$file" \
+                --label "source/$file" \
+                "target/$file" "source/$file" \
+                > "audit/$name.diff" || true
+            fi
+          done
+
+      - name: Upload audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: bbrv3-focused-diffs
+          path: audit/
+          if-no-files-found: error
