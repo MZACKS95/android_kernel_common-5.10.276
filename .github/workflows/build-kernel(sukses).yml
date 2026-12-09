@@ -1,5 +1,5 @@
 
-name: Build KernelSU Next + SUSFSv1 + BORE 5.3.0 + BBRv3
+name: Build KernelSU Next + SUSFS + BORE 5.3.0 + BBRv3
 
 on:
   workflow_dispatch:
@@ -441,7 +441,6 @@ jobs:
 
           mkdir -p artifacts/modules
 
-          cp kernel_src/out/vmlinux artifacts/
           cp kernel_src/out/arch/arm64/boot/Image artifacts/
           cp kernel_src/out/.config artifacts/
           cp kernel_src/out/System.map artifacts/
