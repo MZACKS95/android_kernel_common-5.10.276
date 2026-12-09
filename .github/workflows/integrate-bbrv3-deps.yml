@@ -1,0 +1,80 @@
+
+name: Integrate BBRv3 Dependencies
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout target branch
+        uses: actions/checkout@v4
+        with:
+          ref: bore-bbrv3
+          fetch-depth: 0
+          path: kernel
+
+      - name: Apply audited BBRv3 dependencies
+        working-directory: kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin bore-5.3.0
+          test "$(git branch --show-current)" = "bore-bbrv3"
+          test "$(git rev-list --count origin/bore-5.3.0..HEAD)" = "1"
+          test "$(git rev-parse HEAD:net/ipv4/tcp_bbr3.c)" = "b3868c541a1be3109077f242f1a52d05028a59eb"
+
+          SRC=https://github.com/Arkael-Dev/arkael-kernel-a12-5.10.git
+          git remote add bbrsrc "$SRC"
+          git fetch --no-tags bbrsrc 8eab6f3389a53b5ce183ca890026e3ad7aea4aca
+
+          PARENT=2e6a0ef64fea113ed8681b40dd3dd51b8ceee399
+          PATCH=8eab6f3389a53b5ce183ca890026e3ad7aea4aca
+
+          git cat-file -e "$PARENT^{commit}"
+          git cat-file -e "$PATCH^{commit}"
+
+          # Pertahankan tcp_bbr3.c dan registrasi Kconfig
+          # yang sudah ada di branch bore-bbrv3.
+          # Jangan mengubah default congestion control GKI.
+          # Kecualikan define GSO yang tidak dipakai BBRv3.
+          git diff --binary "$PARENT" "$PATCH" -- . \
+            ':(exclude)arch/arm64/configs/gki_defconfig' \
+            ':(exclude)include/linux/netdevice.h' \
+            ':(exclude)net/ipv4/tcp_bbr3.c' \
+            ':(exclude)net/ipv4/Kconfig' \
+            > /tmp/bbrv3-dependencies.patch
+
+          if ! git apply --3way --index /tmp/bbrv3-dependencies.patch; then
+            echo "::error::Patch conflict. No commit or push performed."
+            git status --short
+            exit 1
+          fi
+
+          git diff --cached --check
+
+          # Pemeriksaan dependensi
+          test -f net/ipv4/tcp_plb.c
+          grep -q 'tcp_plb.o' net/ipv4/Makefile
+          grep -q 'tcp_bbr3.o' net/ipv4/Makefile
+          grep -q 'config TCP_CONG_BBR3' net/ipv4/Kconfig
+          grep -q 'fast_ack_mode' include/linux/tcp.h
+          grep -q 'struct bbr3' include/net/tcp.h
+          grep -q 'tcp_ca_wants_ce_events' include/net/tcp.h
+          grep -q 'tcp_set_tx_in_flight' net/ipv4/tcp_rate.c
+          grep -q 'tcp_plb_update_state' net/ipv4/tcp_plb.c
+
+          echo "=== Integrated dependency diff ==="
+          git diff --cached --stat
+
+          git commit -m "net: add dependencies for BBRv3 on 5.10.276"
+          git push origin HEAD:bore-bbrv3
