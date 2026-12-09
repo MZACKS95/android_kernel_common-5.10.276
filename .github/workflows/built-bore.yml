@@ -19,7 +19,8 @@ jobs:
     env:
       ARCH: arm64
       LLVM: "1"
-      JOBS: "2"
+      CROSS_COMPILE: aarch64-linux-gnu-
+      JOBS: "4"
 
     steps:
       - name: Checkout BORE branch
