@@ -1,0 +1,76 @@
+
+name: Import BBRv3 on BORE 5.3.0
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import-bbrv3:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout BORE 5.3.0
+        uses: actions/checkout@v4
+        with:
+          ref: bore-5.3.0
+          fetch-depth: 0
+
+      - name: Clone BBRv3 source
+        run: |
+          git clone --depth=1 --branch bore-bbrv3-5.10 \
+            https://github.com/Arkael-Dev/arkael-kernel-a12-5.10.git /tmp/bbrv3
+
+      - name: Create BBRv3 branch
+        run: |
+          git switch -c bore-bbrv3
+
+      - name: Import BBRv3 implementation
+        run: |
+          cp /tmp/bbrv3/net/ipv4/tcp_bbr3.c net/ipv4/
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          k = Path("net/ipv4/Kconfig")
+          s = k.read_text()
+          src = Path("/tmp/bbrv3/net/ipv4/Kconfig").read_text()
+
+          start = src.index("config TCP_CONG_BBR3")
+          end = src.index("\nchoice\n", start)
+          block = src[start:end]
+
+          assert "config TCP_CONG_BBR3" not in s
+          s = s.replace("\nchoice\n", "\n" + block + "\n\nchoice\n", 1)
+          s = s.replace(
+              '\tconfig DEFAULT_RENO\n',
+              '\tconfig DEFAULT_BBR3\n\t\tbool "BBR3" if TCP_CONG_BBR3=y\n\n\tconfig DEFAULT_RENO\n',
+              1
+          )
+          s = s.replace(
+              '\tdefault "bbr" if DEFAULT_BBR\n',
+              '\tdefault "bbr" if DEFAULT_BBR\n\tdefault "bbr3" if DEFAULT_BBR3\n',
+              1
+          )
+          k.write_text(s)
+
+          m = Path("net/ipv4/Makefile")
+          s = m.read_text()
+          anchor = 'obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o'
+          assert anchor in s
+          s = s.replace(
+              anchor,
+              anchor + '\nobj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o',
+              1
+          )
+          m.write_text(s)
+          PY
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add net/ipv4/tcp_bbr3.c net/ipv4/Kconfig net/ipv4/Makefile
+          git commit -m "net: integrate BBRv3 on BORE 5.3.0"
+          git push origin bore-bbrv3
