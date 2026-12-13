@@ -809,24 +809,6 @@ static void remove_request(struct adios_data *ad, struct request *rq) {
 		q->last_merge = NULL;
 }
 
-// Convert a queue depth to the corresponding word depth for shallow allocation
-static int to_word_depth(struct blk_mq_hw_ctx *hctx, unsigned int qdepth) {
-	struct sbitmap_queue *bt = hctx->sched_tags->bitmap_tags;
-	const unsigned int nrr = hctx->queue->nr_requests;
-
-	return ((qdepth << bt->sb.shift) + nrr - 1) / nrr;
-}
-
-// We limit the depth of request allocation for asynchronous and write requests
-static void adios_limit_depth(unsigned int opf, struct blk_mq_alloc_data *data) {
-	struct adios_data *ad = data->q->elevator->elevator_data;
-
-	// Do not throttle synchronous reads
-	if (op_is_sync(opf) && !op_is_write(opf))
-		return;
-
-	data->shallow_depth = to_word_depth(data->hctx, ad->async_depth);
-}
 
 // The number of requests in the queue was notified from the block layer
 static void adios_depth_updated(struct blk_mq_hw_ctx *hctx) {
