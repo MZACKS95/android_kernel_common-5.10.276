@@ -1923,7 +1923,6 @@ static struct elevator_type mq_adios = {
 	.ops = {
 		.next_request		= elv_rb_latter_request,
 		.former_request		= elv_rb_former_request,
-		.limit_depth		= adios_limit_depth,
 		.depth_updated		= adios_depth_updated,
 		.request_merged		= adios_request_merged,
 		.requests_merged	= adios_merged_requests,
