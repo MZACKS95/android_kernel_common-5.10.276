@@ -1,0 +1,24 @@
+
+name: Create WLAN Gen4M Integration Branch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  create-branch:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@v4
+        with:
+          ref: bore-bbrv3
+          fetch-depth: 0
+
+      - name: Create and push branch
+        run: |
+          git switch -c wlan-gen4m-integration
+          git push origin wlan-gen4m-integration
